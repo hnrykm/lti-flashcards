@@ -21,6 +21,10 @@ import (
 	"github.com/hnrykm/lti-flashcards/internal/lti"
 )
 
+// devSessionSecret is the default SESSION_SECRET in docker-compose.yml. It is
+// public, so it is only safe when APP_ENV=development.
+const devSessionSecret = "dev-only-session-secret-change-me-0123456789"
+
 func main() {
 	dbURL := os.Getenv("DATABASE_URL")
 	if dbURL == "" {
@@ -30,7 +34,12 @@ func main() {
 	if port == "" {
 		port = "3000"
 	}
-	signer, err := auth.NewSigner([]byte(os.Getenv("SESSION_SECRET")))
+	secret := os.Getenv("SESSION_SECRET")
+	if secret == devSessionSecret && os.Getenv("APP_ENV") != "development" {
+		log.Print("WARNING: SESSION_SECRET is the public dev default from docker-compose.yml, " +
+			"so anyone can forge session tokens. Set your own (for example: openssl rand -hex 32).")
+	}
+	signer, err := auth.NewSigner([]byte(secret))
 	if err != nil {
 		log.Fatal(err)
 	}

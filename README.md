@@ -28,6 +28,22 @@ direct link.
 
 `SESSION_SECRET` must be at least 32 bytes. Compose uses a dev default unless you set it in `.env`.
 
+### Local development only
+
+These defaults are in the repo so the stack starts with one command. They are public, so never
+use them anywhere real:
+
+| What | Default |
+|---|---|
+| `SESSION_SECRET` | `dev-only-session-secret-change-me-0123456789` |
+| App database login | `flashcards` / `flashcards` |
+| Moodle database login | `moodle` / `moodle` |
+| Moodle accounts | `admin` / `Admin123!`, `student` / `Student123!` |
+
+A production deployment must set its own values through environment variables (`SESSION_SECRET`,
+`DATABASE_URL`). If the app starts with the dev `SESSION_SECRET` and `APP_ENV` isn't
+`development`, it logs a warning.
+
 ### Without Docker
 
 ```sh
