@@ -169,3 +169,7 @@ db/migrations/              schema (run by Postgres on first start)
 scripts/moodle-setup.*      registers the tool in the local Moodle
 web/                        Angular app
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
