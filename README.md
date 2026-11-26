@@ -1,5 +1,7 @@
 # LTI Flashcards
 
+[![CI](https://github.com/hnrykm/lti-flashcards/actions/workflows/ci.yml/badge.svg)](https://github.com/hnrykm/lti-flashcards/actions/workflows/ci.yml)
+
 An LTI 1.3 tool that a course launches into. Instructors create decks and flashcards for their
 course; students study them.
 
