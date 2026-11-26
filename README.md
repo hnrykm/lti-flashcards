@@ -29,6 +29,10 @@ direct link.
 | http://moodle:8080 | Local Moodle 5.3 (first start takes about a minute) |
 
 `SESSION_SECRET` must be at least 32 bytes. Compose uses a dev default unless you set it in `.env`.
+Compose also sets `LTI_DEBUG=1`, which logs each step of a launch; leave it unset outside development.
+
+The schema in `db/migrations/` only runs on a fresh database. After changing it, run
+`docker compose down -v` (this deletes all data) and start again.
 
 ### Local development only
 
@@ -71,9 +75,13 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 ### Tests
 
 ```sh
+go vet ./...
 go test ./...                       # claim validation table + full launch against a fake platform
 cd web && npx ng test --watch=false
+npx ng build --configuration production
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same checks on every push and pull request to `main`.
 
 ## How a launch works
 
@@ -163,7 +171,7 @@ row to `platforms` with the issuer, client ID, deployment ID, auth URL and JWKS 
 cmd/api/main.go             config, pool, routes, serves the Angular build
 cmd/devtoken/               session token for curl testing
 internal/db/                pgxpool
-internal/lti/               login, launch, claim checks (tested), JWKS cache, SQL
+internal/lti/               login, launch, claim checks (tested), JWKS cache, SQL, debug logging
 internal/auth/              session JWT and bearer middleware
 internal/flashcards/        models, SQL and CRUD handlers
 internal/apidocs/           OpenAPI spec and Swagger UI
