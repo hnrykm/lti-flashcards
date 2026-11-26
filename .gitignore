@@ -1,4 +1,30 @@
+# Environment files (keep an example file if one is added)
 .env
-node_modules
-dist
+.env.*
+!.env.example
+
+# Local keys and certificates
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+*.jwk
+jwks*.json
+
+# Node and Angular build output
+node_modules/
+dist/
+web/.angular/
+coverage/
 /public
+
+# Go build output
+/api
+/devtoken
+*.test
+*.out
+
+# OS and editor files
+.DS_Store
+.idea/

@@ -1,5 +1,7 @@
 # LTI Flashcards
 
+[![CI](https://github.com/hnrykm/lti-flashcards/actions/workflows/ci.yml/badge.svg)](https://github.com/hnrykm/lti-flashcards/actions/workflows/ci.yml)
+
 An LTI 1.3 tool that a course launches into. Instructors create decks and flashcards for their
 course; students study them.
 
@@ -27,6 +29,26 @@ direct link.
 | http://moodle:8080 | Local Moodle 5.3 (first start takes about a minute) |
 
 `SESSION_SECRET` must be at least 32 bytes. Compose uses a dev default unless you set it in `.env`.
+Compose also sets `LTI_DEBUG=1`, which logs each step of a launch; leave it unset outside development.
+
+The schema in `db/migrations/` only runs on a fresh database. After changing it, run
+`docker compose down -v` (this deletes all data) and start again.
+
+### Local development only
+
+These defaults are in the repo so the stack starts with one command. They are public, so never
+use them anywhere real:
+
+| What | Default |
+|---|---|
+| `SESSION_SECRET` | `dev-only-session-secret-change-me-0123456789` |
+| App database login | `flashcards` / `flashcards` |
+| Moodle database login | `moodle` / `moodle` |
+| Moodle accounts | `admin` / `Admin123!`, `student` / `Student123!` |
+
+A production deployment must set its own values through environment variables (`SESSION_SECRET`,
+`DATABASE_URL`). If the app starts with the dev `SESSION_SECRET` and `APP_ENV` isn't
+`development`, it logs a warning.
 
 ### Without Docker
 
@@ -53,9 +75,13 @@ curl -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 ### Tests
 
 ```sh
+go vet ./...
 go test ./...                       # claim validation table + full launch against a fake platform
 cd web && npx ng test --watch=false
+npx ng build --configuration production
 ```
+
+CI (`.github/workflows/ci.yml`) runs the same checks on every push and pull request to `main`.
 
 ## How a launch works
 
@@ -145,7 +171,7 @@ row to `platforms` with the issuer, client ID, deployment ID, auth URL and JWKS 
 cmd/api/main.go             config, pool, routes, serves the Angular build
 cmd/devtoken/               session token for curl testing
 internal/db/                pgxpool
-internal/lti/               login, launch, claim checks (tested), JWKS cache, SQL
+internal/lti/               login, launch, claim checks (tested), JWKS cache, SQL, debug logging
 internal/auth/              session JWT and bearer middleware
 internal/flashcards/        models, SQL and CRUD handlers
 internal/apidocs/           OpenAPI spec and Swagger UI
@@ -153,3 +179,7 @@ db/migrations/              schema (run by Postgres on first start)
 scripts/moodle-setup.*      registers the tool in the local Moodle
 web/                        Angular app
 ```
+
+## License
+
+MIT. See [LICENSE](LICENSE).
