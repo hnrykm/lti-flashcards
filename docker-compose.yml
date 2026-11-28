@@ -9,8 +9,6 @@ services:
       PORT: "3000"
       # The app warns at startup if it uses the dev SESSION_SECRET outside development.
       APP_ENV: ${APP_ENV:-development}
-      # Logs what Moodle sends and what the tool sends back during a launch. Dev only.
-      LTI_DEBUG: "1"
     ports:
       - "3000:3000"
     depends_on:

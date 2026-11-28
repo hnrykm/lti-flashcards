@@ -29,7 +29,6 @@ direct link.
 | http://moodle:8080 | Local Moodle 5.3 (first start takes about a minute) |
 
 `SESSION_SECRET` must be at least 32 bytes. Compose uses a dev default unless you set it in `.env`.
-Compose also sets `LTI_DEBUG=1`, which logs each step of a launch; leave it unset outside development.
 
 The schema in `db/migrations/` only runs on a fresh database. After changing it, run
 `docker compose down -v` (this deletes all data) and start again.
