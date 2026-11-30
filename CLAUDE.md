@@ -11,22 +11,22 @@ docker compose up -d --build     # starts the app, the database and Moodle
 
 Then open http://moodle:8080 and log in as `admin` / `Admin123!` (teacher) or `student` / `Student123!`.
 
-To work without Docker, start only the database with `docker compose up -d db`, run `go run ./cmd/api`, and run `npm start` in `web/`. To call the API without going through Moodle, get a token with `go run ./cmd/devtoken -course <id> -instructor` (find the ID with `SELECT id, title FROM courses`).
+To work without Docker, start only the database with `docker compose up -d db`, run `go run ./cmd/api`, and run `npm start` in `web/`.
 
 ## Checking your work
 
 ```sh
-go build ./... && go vet ./... && go test ./...
-cd web && npx ng build && npx ng test --watch=false
+go build ./... && go vet ./...
+cd web && npx ng build
 ```
 
 ## Where things are
 
 - `cmd/api/main.go` starts the server and connects all the parts.
 - `internal/lti/` handles the Moodle launch and checks that it's genuine.
-- `internal/auth/` creates and checks the app's own login token.
-- `internal/flashcards/` holds the decks and cards: data types, database queries and API routes.
-- `web/src/app/` is the Angular app. Each file is one screen or service.
+- `internal/auth/auth.go` creates and checks the app's own login token.
+- `internal/flashcards/flashcards.go` holds the decks and cards: data types, API routes and their SQL.
+- `web/src/main.ts` starts Angular and lists the routes. `web/src/app/` has one file per screen, plus `session.ts` (the login token) and `api.ts` (data types and `errorMessage()`).
 - `db/migrations/` is the database schema. It only runs on a fresh database. To apply changes, run `docker compose down -v`, which deletes all data.
 
 ## Rules to follow
@@ -34,9 +34,10 @@ cd web && npx ng build && npx ng test --watch=false
 - **Keep courses separate.** Every database query must filter by the course from the user's token, never by a course ID sent in the request. If something belongs to another course, return "not found".
 - **Only teachers can make changes.** Protect every create, edit and delete route with `auth.RequireInstructor`. Hiding buttons in the UI isn't enough.
 - **Check input in two places.** Check it in Go to give a clear error message, and keep the database limits as a backup. Deck names can be up to 100 characters and card sides up to 1000.
-- **Don't weaken the launch checks** in `internal/lti/claims.go`. If you add a check, add a test for it.
+- **Don't weaken the launch checks** in `internal/lti/claims.go`.
 - **Keep error messages safe.** Expected problems use `fiber.NewError` and the user sees the message. Unexpected errors are logged, and the user only sees "internal server error".
-- **Keep the API docs current.** Update `internal/apidocs/openapi.yaml` when you change an endpoint.
+- **Keep it bare bones.** This project is for learning Go and Angular. Prefer plain, direct code over extra layers, helpers and libraries, and don't add features that weren't asked for.
+- **Keep the endpoint table in `README.md` current** when you change an endpoint.
 - **In Angular,** store state in signals and use `inject()`. Turn errors into plain sentences with `errorMessage()`.
 
 ## Accessibility

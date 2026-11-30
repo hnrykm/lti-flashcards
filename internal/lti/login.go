@@ -2,39 +2,48 @@ package lti
 
 import (
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"net/url"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/hnrykm/lti-flashcards/internal/auth"
 )
 
-// stateTTL is how long a user has between login initiation and launch.
-const stateTTL = 10 * time.Minute
-
 // Handler serves the two LTI endpoints.
 type Handler struct {
-	store  Store
-	keys   KeySets
-	signer *auth.Signer
-	now    func() time.Time // replaceable in tests
+	DB     *pgxpool.Pool
+	Signer *auth.Signer
 }
 
-func NewHandler(store Store, keys KeySets, signer *auth.Signer) *Handler {
-	return &Handler{store: store, keys: keys, signer: signer, now: time.Now}
-}
-
-func (h *Handler) Register(app fiber.Router) {
+func (h *Handler) Register(app *fiber.App) {
 	app.Get("/lti/login", h.login)
 	app.Post("/lti/login", h.login)
 	app.Post("/lti/launch", h.launch)
 }
 
-// param reads a value from the query string (GET) or the form body (POST);
-// platforms may use either for login initiation.
+// platform is one registered LMS (one row in the platforms table).
+type platform struct {
+	ID           int64
+	Issuer       string
+	ClientID     string
+	DeploymentID string
+	AuthLoginURL string
+	JWKSURL      string
+}
+
+const platformColumns = `id, issuer, client_id, deployment_id, auth_login_url, jwks_url`
+
+func scanPlatform(row pgx.Row) (platform, error) {
+	var p platform
+	err := row.Scan(&p.ID, &p.Issuer, &p.ClientID, &p.DeploymentID, &p.AuthLoginURL, &p.JWKSURL)
+	return p, err
+}
+
+// param reads a value from the query string (GET) or the form body (POST).
 func param(c fiber.Ctx, name string) string {
 	if v := c.Query(name); v != "" {
 		return v
@@ -42,41 +51,32 @@ func param(c fiber.Ctx, name string) string {
 	return c.FormValue(name)
 }
 
-// randomToken returns 32 random bytes, base64url-encoded.
-func randomToken() (string, error) {
-	b := make([]byte, 32)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(b), nil
-}
-
-// login is step 1 of the launch (OIDC login initiation). The platform sends
-// iss and login_hint; we save a fresh state and nonce, then redirect the
-// browser to the platform's auth URL to ask for a signed id_token.
+// login is step 1 of the launch. The LMS sends iss and login_hint; we save a
+// fresh state and nonce, then send the browser to the LMS to ask for a signed
+// id_token, which the LMS posts to /lti/launch.
 func (h *Handler) login(c fiber.Ctx) error {
 	iss, loginHint := param(c, "iss"), param(c, "login_hint")
 	if iss == "" || loginHint == "" {
 		return fiber.NewError(fiber.StatusBadRequest, "iss and login_hint are required")
 	}
 
-	p, err := h.store.FindPlatform(c.Context(), iss, param(c, "client_id"))
-	if errors.Is(err, ErrNotFound) {
+	// client_id is optional in the login request, so only match it when sent.
+	p, err := scanPlatform(h.DB.QueryRow(c.Context(),
+		`SELECT `+platformColumns+` FROM platforms
+		 WHERE issuer = $1 AND ($2 = '' OR client_id = $2) ORDER BY id LIMIT 1`,
+		iss, param(c, "client_id")))
+	if errors.Is(err, pgx.ErrNoRows) {
 		return fiber.NewError(fiber.StatusBadRequest, "unknown issuer")
 	}
 	if err != nil {
 		return err
 	}
 
-	state, err := randomToken()
+	state, nonce := rand.Text(), rand.Text()
+	_, err = h.DB.Exec(c.Context(),
+		`INSERT INTO oidc_states (state, nonce, platform_id, expires_at) VALUES ($1, $2, $3, $4)`,
+		state, nonce, p.ID, time.Now().Add(10*time.Minute))
 	if err != nil {
-		return err
-	}
-	nonce, err := randomToken()
-	if err != nil {
-		return err
-	}
-	if err := h.store.SaveState(c.Context(), state, nonce, p.ID, h.now().Add(stateTTL)); err != nil {
 		return err
 	}
 
@@ -94,17 +94,5 @@ func (h *Handler) login(c fiber.Ctx) error {
 	if hint := param(c, "lti_message_hint"); hint != "" {
 		q.Set("lti_message_hint", hint)
 	}
-
-	authURL, err := url.Parse(p.AuthLoginURL)
-	if err != nil {
-		return err
-	}
-	// Keep any query string already on the platform's auth URL.
-	existing := authURL.Query()
-	for k, v := range q {
-		existing[k] = v
-	}
-	authURL.RawQuery = existing.Encode()
-
-	return c.Redirect().Status(fiber.StatusFound).To(authURL.String())
+	return c.Redirect().To(p.AuthLoginURL + "?" + q.Encode())
 }

@@ -6,9 +6,6 @@ services:
       DATABASE_URL: postgres://flashcards:flashcards@db:5432/flashcards
       # Signs session tokens. Dev default only; set SESSION_SECRET in .env for anything real.
       SESSION_SECRET: ${SESSION_SECRET:-dev-only-session-secret-change-me-0123456789}
-      PORT: "3000"
-      # The app warns at startup if it uses the dev SESSION_SECRET outside development.
-      APP_ENV: ${APP_ENV:-development}
     ports:
       - "3000:3000"
     depends_on:

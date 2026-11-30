@@ -1,28 +1,16 @@
-// Package lti implements the LTI 1.3 launch: OIDC login initiation, id_token
-// verification, and the claim checks the spec requires.
+// Package lti handles the LTI 1.3 launch: the login step, checking the signed
+// id_token from the LMS, and the claim checks the spec requires.
 package lti
 
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
 )
 
-// Claim names from the LTI 1.3 spec.
-const (
-	MessageTypeLaunch  = "LtiResourceLinkRequest"
-	SupportedVersion   = "1.3.0"
-	clockSkewAllowance = time.Minute
-)
-
-// ErrInvalidLaunch wraps every claim failure, so the handler can return 401
-// with errors.Is while logs keep the specific reason.
-var ErrInvalidLaunch = errors.New("invalid launch")
-
-// Claims is the part of the id_token payload this tool uses.
+// Claims is the part of the id_token payload the app uses.
 type Claims struct {
 	Issuer          string   `json:"iss"`
 	Subject         string   `json:"sub"`
@@ -37,84 +25,59 @@ type Claims struct {
 	MessageType  string   `json:"https://purl.imsglobal.org/spec/lti/claim/message_type"`
 	Version      string   `json:"https://purl.imsglobal.org/spec/lti/claim/version"`
 	Roles        []string `json:"https://purl.imsglobal.org/spec/lti/claim/roles"`
-	Context      Context  `json:"https://purl.imsglobal.org/spec/lti/claim/context"`
+	Context      struct {
+		ID string `json:"id"`
+	} `json:"https://purl.imsglobal.org/spec/lti/claim/context"`
 }
 
-// Context is the course the launch came from.
-type Context struct {
-	ID    string `json:"id"`
-	Label string `json:"label"`
-	Title string `json:"title"`
-}
-
-// Audience is the aud claim. JWTs allow either one string or an array.
+// Audience is the aud claim. A JWT may send one string or an array.
 type Audience []string
 
 func (a *Audience) UnmarshalJSON(b []byte) error {
 	var one string
-	if err := json.Unmarshal(b, &one); err == nil {
+	if json.Unmarshal(b, &one) == nil {
 		*a = Audience{one}
 		return nil
 	}
-	var many []string
-	if err := json.Unmarshal(b, &many); err != nil {
-		return fmt.Errorf("aud must be a string or an array of strings")
-	}
-	*a = many
-	return nil
-}
-
-// Expected holds what the launch must match: the registered platform, the
-// nonce saved at login, and whether that nonce was already used.
-type Expected struct {
-	Issuer       string
-	ClientID     string
-	DeploymentID string
-	Nonce        string
-	NonceUsed    bool
-	Now          time.Time
+	return json.Unmarshal(b, (*[]string)(a))
 }
 
 // Validate checks every claim the LTI 1.3 security framework requires. The
-// signature must already be verified; this only looks at the payload, so it
-// is a pure function and easy to table-test.
-func (c Claims) Validate(want Expected) error {
-	fail := func(format string, args ...any) error {
-		return fmt.Errorf("%w: %s", ErrInvalidLaunch, fmt.Sprintf(format, args...))
-	}
-	now := want.Now.Unix()
-	skew := int64(clockSkewAllowance.Seconds())
+// signature must already be verified.
+func (c Claims) Validate(p platform, nonce string, nonceUsed bool) error {
+	now := time.Now().Unix()
+	const skew = 60 // seconds of clock difference allowed between the LMS and us
 
 	switch {
-	case c.Issuer != want.Issuer:
-		return fail("iss %q is not the registered platform", c.Issuer)
-	case !slices.Contains(c.Audience, want.ClientID):
-		return fail("aud does not include our client_id")
-	case len(c.Audience) > 1 && c.AuthorizedParty != want.ClientID:
-		return fail("azp must be our client_id when aud has several values")
+	case c.Issuer != p.Issuer:
+		return errors.New("iss is not the registered platform")
+	case !slices.Contains(c.Audience, p.ClientID):
+		return errors.New("aud does not include our client_id")
+	case len(c.Audience) > 1 && c.AuthorizedParty != p.ClientID:
+		return errors.New("azp must be our client_id when aud has several values")
 	case c.ExpiresAt == 0 || now > c.ExpiresAt+skew:
-		return fail("token expired")
+		return errors.New("token expired")
 	case c.IssuedAt == 0 || c.IssuedAt > now+skew:
-		return fail("iat is missing or in the future")
-	case c.Nonce == "" || c.Nonce != want.Nonce:
-		return fail("nonce does not match the login request")
-	case want.NonceUsed:
-		return fail("nonce was already used")
-	case c.DeploymentID != want.DeploymentID:
-		return fail("deployment_id %q is not registered", c.DeploymentID)
-	case c.MessageType != MessageTypeLaunch:
-		return fail("message_type %q is not supported", c.MessageType)
-	case c.Version != SupportedVersion:
-		return fail("LTI version %q is not supported", c.Version)
+		return errors.New("iat is missing or in the future")
+	case c.Nonce == "" || c.Nonce != nonce:
+		return errors.New("nonce does not match the login request")
+	case nonceUsed:
+		return errors.New("nonce was already used")
+	case c.DeploymentID != p.DeploymentID:
+		return errors.New("deployment_id is not registered")
+	case c.MessageType != "LtiResourceLinkRequest":
+		return errors.New("message_type is not supported")
+	case c.Version != "1.3.0":
+		return errors.New("LTI version is not supported")
 	case c.Subject == "":
-		return fail("sub is required")
+		return errors.New("sub is required")
 	case c.Context.ID == "":
-		return fail("context claim is required: launch from inside a course")
+		return errors.New("context claim is required: launch from inside a course")
 	}
 	return nil
 }
 
-// instructorRoles are the LIS roles allowed to edit decks.
+// instructorRoles are the roles allowed to edit decks.
 var instructorRoles = []string{
 	"http://purl.imsglobal.org/vocab/lis/v2/membership#Instructor",
 	"http://purl.imsglobal.org/vocab/lis/v2/membership#ContentDeveloper",

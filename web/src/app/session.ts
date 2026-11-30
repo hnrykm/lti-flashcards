@@ -1,9 +1,9 @@
-import { Injectable, computed, signal } from '@angular/core';
+import { HttpInterceptorFn } from '@angular/common/http';
+import { Injectable, computed, inject, signal } from '@angular/core';
+import { tap } from 'rxjs';
 
-/** What the API put in the session token at the end of the LTI launch. */
-export interface Session {
-  course_id: number;
-  sub: string;
+/** The parts of the session token's payload the UI shows. */
+interface User {
   name: string;
   instructor: boolean;
   exp: number;
@@ -13,75 +13,66 @@ const STORAGE_KEY = 'flashcards.token';
 
 /**
  * Holds the session token. /lti/launch redirects to /#token=..., so on start
- * we read the token from the URL fragment, keep it in a signal, and remove it
- * from the address bar. A copy goes in sessionStorage so a page reload in the
- * same tab keeps working.
+ * we take the token from the address bar. A copy in sessionStorage keeps the
+ * user signed in if the page reloads.
  */
 @Injectable({ providedIn: 'root' })
-export class SessionService {
+export class Session {
   readonly token = signal<string | null>(null);
 
-  /** The token's payload. Display only: the API checks the signature and role. */
-  readonly session = computed<Session | null>(() => {
+  /** For display only: the API checks the token's signature and the role. */
+  readonly user = computed(() => {
     const token = this.token();
     return token ? decodePayload(token) : null;
   });
 
-  readonly isInstructor = computed(() => this.session()?.instructor ?? false);
-
-  /** Set when the API rejects the token, so the UI can say "launch again". */
-  readonly expired = signal(false);
+  readonly isInstructor = computed(() => this.user()?.instructor ?? false);
 
   constructor() {
-    const fromUrl = new URLSearchParams(location.hash.slice(1)).get('token');
-    if (fromUrl) {
-      history.replaceState(null, '', location.pathname + location.search);
-      this.save(fromUrl);
-    } else {
-      this.token.set(readStorage());
-    }
-    const s = this.session();
-    if (s && s.exp * 1000 <= Date.now()) {
-      this.clear();
-    }
+    let token = new URLSearchParams(location.hash.slice(1)).get('token');
+    if (token) history.replaceState(null, '', location.pathname);
+    // Browsers can block storage inside an LMS iframe, hence the try/catch.
+    try {
+      if (token) sessionStorage.setItem(STORAGE_KEY, token);
+      else token = sessionStorage.getItem(STORAGE_KEY);
+    } catch {}
+    this.token.set(token);
+
+    const exp = this.user()?.exp ?? 0;
+    if (exp * 1000 <= Date.now()) this.clear();
   }
 
   clear(): void {
     this.token.set(null);
-    this.expired.set(true);
-    writeStorage(null);
-  }
-
-  private save(token: string): void {
-    this.token.set(token);
-    writeStorage(token);
+    try {
+      sessionStorage.removeItem(STORAGE_KEY);
+    } catch {}
   }
 }
 
-function decodePayload(token: string): Session | null {
+/** The token is header.payload.signature; the payload is base64url-encoded JSON. */
+function decodePayload(token: string): User | null {
   try {
-    const part = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
-    const json = new TextDecoder().decode(Uint8Array.from(atob(part), (c) => c.charCodeAt(0)));
-    return JSON.parse(json) as Session;
+    const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+    return JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     return null;
   }
 }
 
-// Storage can throw inside an LMS iframe when the browser blocks it.
-function readStorage(): string | null {
-  try {
-    return sessionStorage.getItem(STORAGE_KEY);
-  } catch {
-    return null;
+/** Adds "Authorization: Bearer <token>" to every request and signs out on a 401. */
+export const authInterceptor: HttpInterceptorFn = (req, next) => {
+  const session = inject(Session);
+  const token = session.token();
+  if (token) {
+    req = req.clone({ setHeaders: { Authorization: `Bearer ${token}` } });
   }
-}
-
-function writeStorage(token: string | null): void {
-  try {
-    if (token) sessionStorage.setItem(STORAGE_KEY, token);
-    else sessionStorage.removeItem(STORAGE_KEY);
-  } catch {
-    // The signal still holds the token for this page view.
-  }
-}
+  return next(req).pipe(
+    tap({
+      error: (err) => {
+        if (err.status === 401) session.clear();
+      },
+    }),
+  );
+};

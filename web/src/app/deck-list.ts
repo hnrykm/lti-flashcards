@@ -1,9 +1,11 @@
+import { HttpClient } from '@angular/common/http';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
-import { Deck, FlashcardsService, errorMessage } from './flashcards.service';
-import { SessionService } from './session';
+import { Deck, errorMessage } from './api';
+import { Session } from './session';
 
+/** The course's decks. Instructors can add and delete decks. */
 @Component({
   selector: 'app-deck-list',
   imports: [FormsModule, RouterLink],
@@ -15,80 +17,62 @@ import { SessionService } from './session';
     }
 
     @if (session.isInstructor()) {
-      <form class="row g-2 align-items-end mb-4" (ngSubmit)="create()">
-        <div class="col-sm-8 col-md-6">
+      <form class="d-flex align-items-end gap-2 mb-4" (ngSubmit)="create()">
+        <div>
           <label for="new-deck" class="form-label">New deck name</label>
-          <input id="new-deck" name="name" class="form-control" maxlength="100" required
-                 [(ngModel)]="newName" />
+          <input id="new-deck" name="name" class="form-control" maxlength="100" [(ngModel)]="newName" />
         </div>
-        <div class="col-auto">
-          <button type="submit" class="btn btn-primary" [disabled]="saving() || !newName().trim()">
-            Add deck
-          </button>
-        </div>
+        <button type="submit" class="btn btn-primary" [disabled]="!newName().trim()">Add deck</button>
       </form>
     }
 
     @if (loading()) {
-      <div class="d-flex align-items-center gap-2" role="status">
-        <div class="spinner-border spinner-border-sm" aria-hidden="true"></div>
-        <span>Loading decks…</span>
-      </div>
+      <p role="status">Loading decks…</p>
     } @else if (decks().length === 0) {
-      <p class="text-body-secondary">
-        No decks yet.
-        @if (session.isInstructor()) { Add one above. } @else { Your instructor hasn't added any. }
-      </p>
+      <p>No decks yet.</p>
     } @else {
-      <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-3">
+      <ul class="list-group">
         @for (deck of decks(); track deck.id) {
-          <div class="col">
-            <div class="card h-100">
-              <div class="card-body">
-                <h2 class="h5 card-title">{{ deck.name }}</h2>
-              </div>
-              <div class="card-footer d-flex flex-wrap gap-2">
-                <a class="btn btn-primary btn-sm" [routerLink]="['/decks', deck.id, 'study']">Study</a>
-                <a class="btn btn-outline-secondary btn-sm" [routerLink]="['/decks', deck.id]">
-                  {{ session.isInstructor() ? 'Edit cards' : 'View cards' }}
-                </a>
-                @if (session.isInstructor()) {
-                  @if (confirmingId() === deck.id) {
-                    <button type="button" class="btn btn-danger btn-sm" (click)="remove(deck)">
-                      Confirm delete
-                    </button>
-                    <button type="button" class="btn btn-link btn-sm" (click)="confirmingId.set(null)">
-                      Cancel
-                    </button>
-                  } @else {
-                    <button type="button" class="btn btn-outline-danger btn-sm ms-auto"
-                            [attr.aria-label]="'Delete deck ' + deck.name"
-                            (click)="confirmingId.set(deck.id)">
-                      Delete
-                    </button>
-                  }
-                }
-              </div>
-            </div>
-          </div>
+          <li class="list-group-item d-flex flex-wrap align-items-center gap-2">
+            <span class="me-auto">{{ deck.name }}</span>
+            <a class="btn btn-primary btn-sm" [routerLink]="['/decks', deck.id, 'study']"
+               [attr.aria-label]="'Study ' + deck.name">Study</a>
+            <a class="btn btn-outline-secondary btn-sm" [routerLink]="['/decks', deck.id]"
+               [attr.aria-label]="'Cards in ' + deck.name">Cards</a>
+            @if (session.isInstructor()) {
+              <!-- Deleting asks for confirmation on the page, not in a popup. -->
+              @if (confirmingId() === deck.id) {
+                <button type="button" class="btn btn-danger btn-sm" (click)="remove(deck)">
+                  Confirm delete
+                </button>
+                <button type="button" class="btn btn-link btn-sm" (click)="confirmingId.set(null)">
+                  Cancel
+                </button>
+              } @else {
+                <button type="button" class="btn btn-outline-danger btn-sm"
+                        [attr.aria-label]="'Delete deck ' + deck.name" (click)="confirmingId.set(deck.id)">
+                  Delete
+                </button>
+              }
+            }
+          </li>
         }
-      </div>
+      </ul>
     }
   `,
 })
 export class DeckList implements OnInit {
-  protected readonly session = inject(SessionService);
-  private readonly api = inject(FlashcardsService);
+  protected readonly session = inject(Session);
+  private readonly http = inject(HttpClient);
 
   protected readonly decks = signal<Deck[]>([]);
   protected readonly loading = signal(true);
-  protected readonly saving = signal(false);
-  protected readonly error = signal<string | null>(null);
+  protected readonly error = signal('');
   protected readonly newName = signal('');
   protected readonly confirmingId = signal<number | null>(null);
 
   ngOnInit(): void {
-    this.api.listDecks().subscribe({
+    this.http.get<Deck[]>('/api/decks').subscribe({
       next: (decks) => {
         this.decks.set(decks);
         this.loading.set(false);
@@ -101,30 +85,20 @@ export class DeckList implements OnInit {
   }
 
   protected create(): void {
-    const name = this.newName().trim();
-    if (!name) return;
-    this.saving.set(true);
-    this.error.set(null);
-    this.api.createDeck(name).subscribe({
+    this.error.set('');
+    this.http.post<Deck>('/api/decks', { name: this.newName() }).subscribe({
       next: (deck) => {
-        this.decks.update((ds) => [...ds, deck]);
+        this.decks.update((decks) => [...decks, deck]);
         this.newName.set('');
-        this.saving.set(false);
       },
-      error: (err) => {
-        this.error.set(errorMessage(err));
-        this.saving.set(false);
-      },
+      error: (err) => this.error.set(errorMessage(err)),
     });
   }
 
   protected remove(deck: Deck): void {
-    this.error.set(null);
-    this.api.deleteDeck(deck.id).subscribe({
-      next: () => {
-        this.decks.update((ds) => ds.filter((d) => d.id !== deck.id));
-        this.confirmingId.set(null);
-      },
+    this.error.set('');
+    this.http.delete(`/api/decks/${deck.id}`).subscribe({
+      next: () => this.decks.update((decks) => decks.filter((d) => d.id !== deck.id)),
       error: (err) => this.error.set(errorMessage(err)),
     });
   }

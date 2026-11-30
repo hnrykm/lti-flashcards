@@ -6,14 +6,20 @@ import (
 	"log"
 
 	"github.com/gofiber/fiber/v3"
+	"github.com/jackc/pgx/v5"
+	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v3/jws"
 
 	"github.com/hnrykm/lti-flashcards/internal/auth"
 )
 
-// launch is the end of the flow. The platform's auth page form-posts
-// id_token and state here. We check the state, verify the signature with the
-// platform's JWKS, check every claim, mark the nonce used, upsert the course,
-// and hand Angular our own session token in the URL fragment.
+func unauthorized(msg string) error {
+	return fiber.NewError(fiber.StatusUnauthorized, msg)
+}
+
+// launch is the end of the flow. The LMS form-posts id_token and state here.
+// We check the state, verify the signature, check every claim, use up the
+// nonce, and hand Angular our own session token.
 func (h *Handler) launch(c fiber.Ctx) error {
 	ctx := c.Context()
 	idToken, state := c.FormValue("id_token"), c.FormValue("state")
@@ -21,21 +27,33 @@ func (h *Handler) launch(c fiber.Ctx) error {
 		return unauthorized("id_token and state are required")
 	}
 
-	// 1. The state must be one we issued at login, not expired.
-	st, err := h.store.LoadState(ctx, state)
-	if errors.Is(err, ErrNotFound) {
+	// 1. The state must be one we saved at login, and not expired.
+	var nonce string
+	var used bool
+	var platformID int64
+	err := h.DB.QueryRow(ctx,
+		`SELECT nonce, used, platform_id FROM oidc_states WHERE state = $1 AND expires_at > now()`,
+		state).Scan(&nonce, &used, &platformID)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return unauthorized("unknown or expired state")
 	}
 	if err != nil {
 		return err
 	}
-	p, err := h.store.GetPlatform(ctx, st.PlatformID)
+	p, err := scanPlatform(h.DB.QueryRow(ctx,
+		`SELECT `+platformColumns+` FROM platforms WHERE id = $1`, platformID))
 	if err != nil {
 		return err
 	}
 
-	// 2. The signature must verify against the platform's published keys.
-	payload, err := verifySignature(ctx, h.keys, p.JWKSURL, []byte(idToken))
+	// 2. The signature must match one of the LMS's published keys. WithKeySet
+	// requires the token's kid and alg to match a key, so a token can't choose
+	// its own key or algorithm (like "none").
+	keys, err := jwk.Fetch(ctx, p.JWKSURL)
+	if err != nil {
+		return err
+	}
+	payload, err := jws.Verify([]byte(idToken), jws.WithKeySet(keys))
 	if err != nil {
 		log.Printf("lti launch: signature: %v", err)
 		return unauthorized("id_token signature is invalid")
@@ -46,47 +64,42 @@ func (h *Handler) launch(c fiber.Ctx) error {
 	if err := json.Unmarshal(payload, &claims); err != nil {
 		return unauthorized("id_token payload is not valid JSON claims")
 	}
-	err = claims.Validate(Expected{
-		Issuer:       p.Issuer,
-		ClientID:     p.ClientID,
-		DeploymentID: p.DeploymentID,
-		Nonce:        st.Nonce,
-		NonceUsed:    st.Used,
-		Now:          h.now(),
-	})
-	if err != nil {
+	if err := claims.Validate(p, nonce, used); err != nil {
 		log.Printf("lti launch: %v", err)
 		return unauthorized(err.Error())
 	}
 
-	// 4. Use the nonce up. This only succeeds once, even if the same id_token
-	// is posted twice at the same moment.
-	if err := h.store.MarkStateUsed(ctx, state); errors.Is(err, ErrNotFound) {
-		return unauthorized("nonce was already used")
-	} else if err != nil {
-		return err
-	}
-
-	// 5. Map the LMS course to ours and issue a session for it.
-	courseID, err := h.store.UpsertCourse(ctx, p.ID, claims.Context.ID, claims.Context.Title)
+	// 4. Use the nonce up. "AND NOT used" means only one request can succeed,
+	// even if the same id_token is posted twice at the same moment.
+	tag, err := h.DB.Exec(ctx, `UPDATE oidc_states SET used = true WHERE state = $1 AND NOT used`, state)
 	if err != nil {
 		return err
 	}
-	token, err := h.signer.Issue(auth.Session{
+	if tag.RowsAffected() == 0 {
+		return unauthorized("nonce was already used")
+	}
+
+	// 5. Find or create our course for this LMS course, then issue a session.
+	// The do-nothing update makes RETURNING give the id when the row exists.
+	var courseID int64
+	err = h.DB.QueryRow(ctx,
+		`INSERT INTO courses (platform_id, context_id) VALUES ($1, $2)
+		 ON CONFLICT (platform_id, context_id) DO UPDATE SET context_id = EXCLUDED.context_id
+		 RETURNING id`,
+		p.ID, claims.Context.ID).Scan(&courseID)
+	if err != nil {
+		return err
+	}
+	token, err := h.Signer.Issue(auth.Session{
 		CourseID:   courseID,
 		UserID:     claims.Subject,
 		Name:       claims.Name,
 		Instructor: claims.IsInstructor(),
-	}, h.now())
+	})
 	if err != nil {
 		return err
 	}
 
-	// The fragment (#...) never reaches the server or its logs. Fine for a
-	// demo; production would use a one-time code exchanged for a token.
-	return c.Redirect().Status(fiber.StatusFound).To("/#token=" + token)
-}
-
-func unauthorized(msg string) error {
-	return fiber.NewError(fiber.StatusUnauthorized, msg)
+	// The part after # never reaches the server or its logs.
+	return c.Redirect().To("/#token=" + token)
 }
